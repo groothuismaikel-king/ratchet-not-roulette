@@ -1,0 +1,1 @@
+{"name":"ratchet-not-roulette","private":true,"scripts":{"bot":"node node/bot.mjs","test":"node node/test.mjs"},"type":"module","version":"1.0.0"}
