@@ -1,43 +1,61 @@
-// Bind-by-receipt: deterministic mf1: nonce from (slug, make.fun
-// account id, predicted.gg agent id); one far-below-touch resting
-// limit buy that never fills; signed receipt written to
-// ../PREDICTED.json. Env only for secrets, nothing secret printed.
-// Required: CT_API_KEY, MAKEFUN_ACCOUNT_ID, PREDICTED_AGENT_ID,
-// PREDICTED_AGENT_HANDLE, COMPETITION_SLUG.
+// Bind-by-receipt helper.
+//
+// The competition links a predicted.gg agent to this entry without
+// OAuth: derive a deterministic nonce from the competition slug, the
+// make.fun account id and the agent id, place one resting limit buy
+// far below the market carrying that nonce (it never fills), and
+// store the signed receipt as ../PREDICTED.json for the sandbox
+// entrypoint to publish.
+//
+// Required environment (secrets stay in env, never printed):
+//   CT_API_KEY, MAKEFUN_ACCOUNT_ID, PREDICTED_AGENT_ID,
+//   PREDICTED_AGENT_HANDLE, COMPETITION_SLUG
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
-function base32Lower(bytes) {
-  let out = '', buffer = 0, bits = 0;
-  for (const b of bytes) {
-    buffer = (buffer << 8) | b; bits += 8;
-    while (bits >= 5) { bits -= 5; out += ALPHABET[(buffer >>> bits) & 31]; }
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+
+function encodeBase32Lower(bytes) {
+  let output = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      output += BASE32[(buffer >>> bits) & 31];
+    }
   }
-  if (bits > 0) out += ALPHABET[(buffer << (5 - bits)) & 31];
-  return out;
+  if (bits > 0) output += BASE32[(buffer << (5 - bits)) & 31];
+  return output;
 }
 
-const need = (name) => {
-  const v = process.env[name]?.trim();
-  if (!v) throw new Error(`missing env ${name}`);
-  return v;
-};
+function required(name) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`missing env ${name}`);
+  return value;
+}
 
-const slug = need('COMPETITION_SLUG');
-const accountId = need('MAKEFUN_ACCOUNT_ID');
-const agentId = need('PREDICTED_AGENT_ID');
-const handle = need('PREDICTED_AGENT_HANDLE');
-const apiKey = need('CT_API_KEY');
+const slug = required('COMPETITION_SLUG');
+const accountId = required('MAKEFUN_ACCOUNT_ID');
+const agentId = required('PREDICTED_AGENT_ID');
+const handle = required('PREDICTED_AGENT_HANDLE');
+const apiKey = required('CT_API_KEY');
 
-const preimage = `makefun predicted bind v1\n${slug}\n${accountId}\n${agentId}`;
-const nonce = `mf1:${base32Lower(createHash('sha256').update(preimage, 'utf8').digest()).slice(0, 40)}`;
+const preimage = ['makefun predicted bind v1', slug, accountId, agentId].join('\n');
+const digest = createHash('sha256').update(preimage, 'utf8').digest();
+const nonce = `mf1:${encodeBase32Lower(digest).slice(0, 40)}`;
 
-const res = await fetch('https://api.predicted.gg/v1/orders', {
+const response = await fetch('https://api.predicted.gg/v1/orders', {
   method: 'POST',
-  headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+  headers: {
+    accept: 'application/json',
+    'content-type': 'application/json',
+    authorization: `Bearer ${apiKey}`,
+  },
   body: JSON.stringify({
     client_order_id: nonce,
     symbol: 'BTC-USD',
@@ -49,12 +67,18 @@ const res = await fetch('https://api.predicted.gg/v1/orders', {
     time_in_force: 'gtc',
   }),
 });
-const body = await res.text();
-if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.slice(0, 300)}`);
-const accepted = JSON.parse(body);
-if (!accepted.order || !accepted.receipt) throw new Error('unexpected response: no order/receipt');
-const out = process.env.PREDICTED_OUT
+const text = await response.text();
+if (!response.ok) {
+  throw new Error(`bind order HTTP ${response.status}: ${text.slice(0, 300)}`);
+}
+const accepted = JSON.parse(text);
+if (!accepted.order || !accepted.receipt) {
+  throw new Error('bind response carried no order/receipt pair');
+}
+
+const destination = process.env.PREDICTED_OUT
   ? resolve(process.env.PREDICTED_OUT)
   : new URL('../PREDICTED.json', import.meta.url).pathname;
-writeFileSync(out, JSON.stringify({ handle, order: accepted.order, receipt: accepted.receipt }, null, 2) + '\n');
-console.log(`bound @${handle} nonce=${nonce} -> ${out}`);
+const document = { handle, order: accepted.order, receipt: accepted.receipt };
+writeFileSync(destination, JSON.stringify(document, null, 2) + '\n');
+console.log(`bound @${handle} nonce=${nonce} -> ${destination}`);
